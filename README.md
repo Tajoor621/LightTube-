@@ -32,7 +32,7 @@ The same commands run in the **Verify LightTube** GitHub Actions workflow. A suc
 
 | Feature | Component | Manifest module | Implementation |
 |---|---|---|---|
-| Application | `androidx.multidex.MultiDexApplication` | `:app` | AndroidX Multidex bootstrap |
+| Application | `LightTubeApplication` | `:app` | AndroidX Multidex bootstrap and saved app-wide appearance |
 | Home and utilities | `ExploreActivity` | `:app` | Launch surface and navigation |
 | Launcher | `MainExploreAlias` | `:app` | Launcher alias for `ExploreActivity` |
 | Link and media sharing | `DeepLinkActivity` | `:app` | Validates incoming HTTPS text and forwards granted media URIs |

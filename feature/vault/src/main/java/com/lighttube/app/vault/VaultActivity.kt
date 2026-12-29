@@ -9,8 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
-import android.widget.Button
-import android.widget.EditText
+import com.lighttube.app.ui.actionButton
+import com.lighttube.app.ui.entryField
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.MediaController
@@ -31,23 +31,25 @@ class VaultActivity : AppCompatActivity() {
     private lateinit var rows: LinearLayout
     private val worker = Executors.newSingleThreadExecutor()
     private var unlocked = false
-    private var outsideForResult = false
+    private var session = 0
+    private var queryText = ""
     private var busy = false
     private var activeDialog: androidx.appcompat.app.AlertDialog? = null
     private var clearPreview: (() -> Unit)? = null
     private var incoming = emptyList<Uri>()
 
     private val unlockPrompt = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        outsideForResult = false
         if (Build.VERSION.SDK_INT >= 23 && it.resultCode == RESULT_OK) {
             unlocked = true
             if (incoming.isEmpty()) refresh() else offerImport(incoming)
         } else lockScreen()
     }
     private val picker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        outsideForResult = false
-        if (Build.VERSION.SDK_INT >= 23 && unlocked && uris.isNotEmpty()) offerImport(uris.take(30))
-        else if (!unlocked) lockScreen()
+        if (uris.isNotEmpty()) {
+            incoming = uris.take(30)
+            if (Build.VERSION.SDK_INT >= 23 && unlocked) offerImport(incoming)
+            else lockScreen()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,7 +58,8 @@ class VaultActivity : AppCompatActivity() {
         incoming = intent.clipData?.let { clips ->
             (0 until minOf(30, clips.itemCount)).mapNotNull { clips.getItemAt(it).uri }
         }.orEmpty()
-        if (savedInstanceState?.getBoolean("importHandled") == true) incoming = emptyList()
+        savedInstanceState?.getStringArrayList("pendingImport")?.let { incoming = it.map(Uri::parse) }
+        title = "Private vault"
         rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val root = ScrollView(this).apply { addView(rows) }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
@@ -75,11 +78,14 @@ class VaultActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putBoolean("importHandled", incoming.isEmpty())
+        outState.putStringArrayList("pendingImport", ArrayList(incoming.map(Uri::toString)))
     }
 
     @Suppress("DEPRECATION")
     private fun lockScreen() {
+        session++
+        busy = false
+        queryText = ""
         unlocked = false
         rows.removeAllViews()
         title("Private vault")
@@ -92,33 +98,31 @@ class VaultActivity : AppCompatActivity() {
             title("Set a PIN, pattern or password in Android settings to use the vault.")
             return
         }
+        if (incoming.isNotEmpty()) title("Unlock to import ${incoming.size} selected files.")
         button("Unlock with device credentials") {
             val challenge = keyguard.createConfirmDeviceCredentialIntent("Unlock LightTube vault", "Confirm your screen lock")
             if (challenge == null) message("Device credentials are unavailable.")
             else {
-                outsideForResult = true
-                unlockPrompt.launch(challenge)
+                runCatching { unlockPrompt.launch(challenge) }
+                    .onFailure { message("Could not open device authentication.") }
             }
         }
     }
 
     @RequiresApi(23)
-    private fun refresh(query: String = "") {
+    private fun refresh(query: String = queryText) {
         if (!unlocked) return
+        if (busy) return message("Please wait for the current operation.")
+        queryText = query
         rows.removeAllViews()
         title("Private vault")
-        button("Lock vault") { lockScreen() }
+        button("Lock vault", allowWhileBusy = true) { lockScreen() }
         button("Import media") {
-            outsideForResult = true
-            picker.launch(arrayOf("image/*", "video/*"))
+            runCatching { picker.launch(arrayOf("image/*", "video/*")) }
+                .onFailure { message("No file picker is available.") }
         }
-        val search = EditText(this).apply {
-            hint = "Search vault"
-            setSingleLine()
-            setText(query)
-        }
-        rows.addView(search)
-        button("Search") { refresh(search.text.toString()) }
+        val search = rows.entryField("Search vault", query, submit = ::refresh)
+        button("Search") { refresh(search.text.toString().trim()) }
         perform({ VaultStore(this).entries() }) { entries ->
             val visible = entries.filter { it.label.contains(query, ignoreCase = true) }
             if (visible.isEmpty()) title("No matching media.")
@@ -136,6 +140,9 @@ class VaultActivity : AppCompatActivity() {
     @RequiresApi(23)
     private fun offerImport(uris: List<Uri>) {
         incoming = emptyList()
+        rows.removeAllViews()
+        title("Private vault")
+        button("Lock vault", allowWhileBusy = true) { lockScreen() }
         showDialog(MaterialAlertDialogBuilder(this).setTitle("Copy ${uris.size} files into the vault?")
             .setMessage("Original files stay where they are. The limit is 32 MB per file.")
             .setNegativeButton("Cancel") { _, _ -> refresh() }
@@ -146,7 +153,7 @@ class VaultActivity : AppCompatActivity() {
                     uris.count { runCatching { vault.import(it) }.isSuccess }
                 }) { imported ->
                     message("Imported $imported of ${uris.size} files.")
-                    refresh()
+                    refresh("")
                 }
             })
     }
@@ -225,9 +232,20 @@ class VaultActivity : AppCompatActivity() {
     private fun <T> perform(work: () -> T, discard: (T) -> Unit = {}, complete: (T) -> Unit) {
         if (!unlocked || busy) return
         busy = true
+        val current = session
+        val progress = TextView(this).apply {
+            accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+            text = "Working…"
+        }
+        rows.addView(progress)
         worker.execute {
             val result = runCatching(work)
             runOnUiThread {
+                if (current != session) {
+                    result.onSuccess(discard)
+                    return@runOnUiThread
+                }
+                rows.removeView(progress)
                 busy = false
                 if (isDestroyed || isFinishing || !unlocked) result.onSuccess(discard)
                 else result.fold(complete) { message("The vault operation could not be completed.") }
@@ -236,22 +254,29 @@ class VaultActivity : AppCompatActivity() {
     }
 
     private fun title(label: String) {
-        rows.addView(TextView(this).apply { text = label; textSize = 20f })
+        rows.addView(TextView(this).apply {
+            text = label
+            val heading = rows.childCount == 0
+            textSize = if (heading) 30f else 16f
+            if (heading) {
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                ViewCompat.setAccessibilityHeading(this, true)
+            } else accessibilityLiveRegion = android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE
+        })
     }
 
-    private fun button(label: String, action: () -> Unit) {
-        rows.addView(Button(this).apply {
-            text = label
-            isAllCaps = false
-            setOnClickListener { if (!busy) action() }
-        })
+    private fun button(label: String, allowWhileBusy: Boolean = false, action: () -> Unit) {
+        rows.actionButton(label) {
+            if (!busy || allowWhileBusy) action()
+            else message("Please wait for the current operation.")
+        }
     }
 
     private fun message(label: String) = Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
 
     override fun onStop() {
         activeDialog?.dismiss()
-        if (!outsideForResult) lockScreen()
+        lockScreen()
         super.onStop()
     }
 

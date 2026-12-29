@@ -8,7 +8,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.InputType
+import android.view.View
+import com.lighttube.app.ui.actionButton
+import com.lighttube.app.ui.entryField
+import com.lighttube.app.ui.dp
 import android.text.format.Formatter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -18,9 +21,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
-import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.lighttube.app.boost.DeviceHealth
 import com.lighttube.app.clean.DuplicateScanner
@@ -46,6 +49,12 @@ class ExploreActivity : AppCompatActivity() {
     private var showingSharedMedia = false
     private var scanGeneration = 0
     private var queueFilter = ""
+    private var statusTree: Uri? = null
+    private var statusFiles = emptyList<Uri>()
+    private var scanTree: Uri? = null
+    private var page = ""
+    private var editor: EditText? = null
+    private var poll: Runnable? = null
     private var showQueue = false
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -58,15 +67,7 @@ class ExploreActivity : AppCompatActivity() {
         if (uri != null) openStatuses(uri)
     }
     private val statusFilesPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        if (uris.isNotEmpty()) {
-            statuses()
-            uris.take(30).forEach { uri ->
-                val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
-                if (mime.startsWith("image/") || mime.startsWith("video/")) {
-                    showStatus(StatusFolder.Item(Documents.name(contentResolver, uri), uri, mime))
-                }
-            }
-        }
+        if (uris.isNotEmpty()) openStatusFiles(uris.take(30))
     }
     private val cleanerPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) scanDuplicates(uri)
@@ -84,13 +85,12 @@ class ExploreActivity : AppCompatActivity() {
         }
     }
     private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (page == "Settings") settings()
         message(if (granted) "Notifications enabled." else "Notifications are disabled.")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val mode = prefs.getInt("mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
-        if (delegate.localNightMode != mode) delegate.localNightMode = mode
         binding = ActivityExploreBinding.inflate(layoutInflater)
         ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, windowInsets ->
             val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or
@@ -111,12 +111,33 @@ class ExploreActivity : AppCompatActivity() {
             savedInstanceState.getString("screenLink") != null ->
                 savedInstanceState.getString("screenLink")?.let(MediaLinks::https)?.let(::showLink) ?: home()
             savedInstanceState.getBoolean("sharedMediaVisible") -> { home(); handleIncoming(intent) }
-            else -> home()
+            else -> when (savedInstanceState.getString("page")) {
+                "Settings" -> settings()
+                "Bookmarks" -> bookmarks()
+                "Battery and memory" -> deviceHealth()
+                "Photo cleaner" -> savedInstanceState.getString("scanTree")?.let { scanDuplicates(Uri.parse(it)) } ?: cleaner()
+                "WhatsApp statuses" -> {
+                    val tree = savedInstanceState.getString("statusTree")
+                    val files = savedInstanceState.getStringArrayList("statusFiles").orEmpty()
+                    when {
+                        tree != null -> openStatuses(Uri.parse(tree))
+                        files.isNotEmpty() -> openStatusFiles(files.map(Uri::parse))
+                        else -> statuses()
+                    }
+                }
+                else -> home()
+            }
         }
+        savedInstanceState?.getString("draft")?.let { editor?.setText(it) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("scanTree", scanTree?.toString())
+        outState.putString("statusTree", statusTree?.toString())
+        outState.putStringArrayList("statusFiles", ArrayList(statusFiles.map(Uri::toString)))
+        outState.putString("page", page)
+        outState.putString("draft", editor?.text?.toString())
         outState.putString("exportUri", exportUri?.toString())
         outState.putString("screenLink", screenLink?.toString())
         outState.putBoolean("sharedMediaVisible", showingSharedMedia)
@@ -137,26 +158,31 @@ class ExploreActivity : AppCompatActivity() {
         if (sources.isEmpty()) return
         screen("Shared media")
         showingSharedMedia = true
-        sources.forEach { uri ->
-            val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
-            val name = Documents.name(contentResolver, uri)
-            if (mime.startsWith("video/") || mime.startsWith("audio/")) {
-                button("Play $name") { VideoPlaybackActivity.open(this, uri) }
+        val status = liveStatus("Reading shared files…")
+        runWork({ describeMedia(sources) }, onError = { status.text = getString(R.string.share_error) }) { items ->
+            status.text = if (items.isEmpty()) "No supported media available." else "Shared files: ${items.size}"
+            items.forEach { item ->
+                if (item.mime.startsWith("image/")) paragraph(item.name)
+                else button("Play ${item.name}") { VideoPlaybackActivity.open(this, item.uri) }
+            }
+            val vaultMedia = items.filterNot { it.mime.startsWith("audio/") }.map { it.uri }
+            if (vaultMedia.isNotEmpty()) button("Import photos and videos to vault") {
+                VaultActivity.launch(this, vaultMedia)
             }
         }
-        val vaultMedia = sources.filter {
-            val mime = runCatching { contentResolver.getType(it) }.getOrNull().orEmpty()
-            mime.startsWith("image/") || mime.startsWith("video/")
-        }
-        if (vaultMedia.isNotEmpty()) button("Import photos and videos to vault") {
-            VaultActivity.launch(this, vaultMedia)
-        } else paragraph("Audio files can be opened in the player.")
+    }
+
+    private fun describeMedia(uris: List<Uri>) = uris.mapNotNull { uri ->
+        val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
+        if (mime.substringBefore('/') in setOf("image", "video", "audio")) {
+            StatusFolder.Item(Documents.name(contentResolver, uri), uri, mime)
+        } else null
     }
 
     private fun home() {
         screen(getString(R.string.home_title), isHome = true)
         paragraph(getString(R.string.home_description))
-        val input = field("Paste an HTTPS link", uri = true)
+        val input = field("Paste an HTTPS link", uri = true, submit = ::parseInput)
         button("Open link") { parseInput(input.text.toString()) }
         button("Use clipboard link") {
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
@@ -178,7 +204,10 @@ class ExploreActivity : AppCompatActivity() {
 
     private fun parseInput(text: String) {
         val link = MediaLinks.fromText(text)
-        if (link == null) message("Enter a valid HTTPS link.") else showLink(link)
+        if (link == null) {
+            editor?.requestFocus()
+            editor?.error = "Enter a valid HTTPS link."
+        } else showLink(link)
     }
 
     private fun showLink(uri: Uri) {
@@ -189,8 +218,12 @@ class ExploreActivity : AppCompatActivity() {
         if (mime != null) {
             button("Stream in LightTube") { VideoPlaybackActivity.open(this, uri) }
             if (MediaLinks.isFile(uri)) {
-                button("Download original file") {
-                    runWork({ downloads.enqueue(uri) }) { queue("") }
+                binding.content.actionButton("Download original file") { download ->
+                    download.isEnabled = false
+                    runWork({ downloads.enqueue(uri) }, onError = {
+                        download.isEnabled = true
+                        message("Could not start the download. Check available storage and try again.")
+                    }) { queue("") }
                 }
             }
         } else paragraph("This link opens as a web page. To download, use a direct media file URL.")
@@ -202,26 +235,72 @@ class ExploreActivity : AppCompatActivity() {
         screen("Downloads")
         showQueue = true
         queueFilter = filter
-        val input = field("Search download names")
-        input.setText(filter)
+        val input = field("Search download names", filter, submit = ::queue)
         button("Search or refresh") { queue(input.text.toString().trim()) }
         val generation = scanGeneration
-        runWork({ downloads.items() }) { items ->
-            if (!showQueue || generation != scanGeneration) return@runWork
-            val visible = items.filter { it.title.contains(queueFilter, ignoreCase = true) }
-            if (visible.isEmpty()) paragraph("No matching downloads.")
-            for (item in visible) {
-                val state = when (item.status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> "Ready"
-                    DownloadManager.STATUS_RUNNING -> item.progress?.let { "$it%" } ?: "Downloading"
-                    DownloadManager.STATUS_PENDING -> "Queued"
-                    DownloadManager.STATUS_PAUSED -> "Waiting for Android"
-                    DownloadManager.STATUS_FAILED -> "Failed (${item.reason})"
-                    else -> "Unknown status"
+        val summary = liveStatus("Loading downloads…")
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        binding.content.addView(rows)
+        val buttons = mutableMapOf<Long, android.widget.Button>()
+        var loading = false
+        val refresh = object : Runnable {
+            override fun run() {
+                if (generation != scanGeneration || loading || !started) return
+                loading = true
+                runWork({ downloads.items() }, onError = {
+                    loading = false
+                    summary.text = getString(R.string.queue_error)
+                }) { items ->
+                    loading = false
+                    if (generation != scanGeneration) return@runWork
+                    val visible = items.filter { it.title.contains(filter, ignoreCase = true) }
+                    val count = when {
+                        items.isEmpty() -> "No downloads yet."
+                        visible.isEmpty() -> "No matching downloads."
+                        else -> "Downloads found: ${visible.size}"
+                    }
+                    if (summary.text != count) summary.text = count
+                    val ids = visible.map { it.id }.toSet()
+                    for (id in buttons.keys - ids) rows.removeView(buttons.remove(id))
+                    for (item in visible) {
+                        val state = when (item.status) {
+                            DownloadManager.STATUS_SUCCESSFUL -> "Ready"
+                            DownloadManager.STATUS_RUNNING -> item.progress?.let { "$it%" } ?: "Downloading"
+                            DownloadManager.STATUS_PENDING -> "Queued"
+                            DownloadManager.STATUS_PAUSED -> "Waiting for Android"
+                            DownloadManager.STATUS_FAILED -> "Failed (code ${item.reason})"
+                            else -> "Unknown status"
+                        }
+                        val label = "${item.title} · $state"
+                        val row = buttons.getOrPut(item.id) { rows.actionButton(label) { downloadActions(item) } }
+                        if (row.text != label) {
+                            row.text = label
+                            row.setOnClickListener { downloadActions(item) }
+                        }
+                    }
+                    if (started && visible.any { it.status != DownloadManager.STATUS_SUCCESSFUL &&
+                            it.status != DownloadManager.STATUS_FAILED }) {
+                        binding.root.postDelayed(this, 2000)
+                    }
                 }
-                button("${item.title} · $state") { downloadActions(item) }
             }
         }
+        poll = refresh
+        refresh.run()
+    }
+
+    private var started = false
+
+    override fun onStart() {
+        super.onStart()
+        started = true
+        poll?.run()
+    }
+
+    override fun onStop() {
+        started = false
+        poll?.let { binding.root.removeCallbacks(it) }
+        super.onStop()
     }
 
     private fun downloadActions(item: DownloadQueue.Item) {
@@ -262,18 +341,27 @@ class ExploreActivity : AppCompatActivity() {
 
     private fun bookmarks() {
         screen("Bookmarks")
-        val link = field("HTTPS address", uri = true)
-        button("Add bookmark") {
-            val uri = MediaLinks.https(link.text.toString())
-            if (uri == null) message("Enter a valid HTTPS link.") else { tabs.save(uri); bookmarks() }
+        fun save(value: String) {
+            val uri = MediaLinks.https(value)
+            if (uri == null) editor?.error = "Enter a valid HTTPS link."
+            else {
+                tabs.save(uri)
+                bookmarks()
+            }
         }
+        val link = field("HTTPS address", uri = true, submit = ::save)
+        button("Add bookmark") { save(link.text.toString()) }
         val entries = tabs.bookmarks()
         if (entries.isEmpty()) paragraph("No saved bookmarks.")
         entries.forEach { uri ->
             button(uri.toString()) {
                 MaterialAlertDialogBuilder(this).setTitle(uri.host)
-                    .setItems(arrayOf("Open", "Remove")) { _, i ->
-                        if (i == 0) attempt { tabs.open(uri) } else { tabs.remove(uri); bookmarks() }
+                    .setItems(arrayOf("Open in LightTube", "Open in browser", "Remove")) { _, i ->
+                        when (i) {
+                            0 -> showLink(uri)
+                            1 -> attempt { tabs.open(uri) }
+                            else -> { tabs.remove(uri); bookmarks() }
+                        }
                     }.show()
             }
         }
@@ -286,12 +374,22 @@ class ExploreActivity : AppCompatActivity() {
         button("Choose saved status files") { attempt { statusFilesPicker.launch(arrayOf("image/*", "video/*")) } }
     }
 
+    private fun openStatusFiles(files: List<Uri>) {
+        statuses()
+        statusFiles = files
+        loadStatuses { describeMedia(files).filterNot { it.mime.startsWith("audio/") } }
+    }
+
     private fun openStatuses(tree: Uri) {
         statuses()
-        val generation = scanGeneration
-        runWork({ StatusFolder.list(this, tree) }) { items ->
-            if (generation != scanGeneration) return@runWork
-            if (items.isEmpty()) paragraph("No images or videos are available in this folder.")
+        statusTree = tree
+        loadStatuses { StatusFolder.list(this, tree) }
+    }
+
+    private fun loadStatuses(load: () -> List<StatusFolder.Item>) {
+        val status = liveStatus("Reading statuses…")
+        runWork(load, onError = { status.text = getString(R.string.status_error) }) { items ->
+            status.text = if (items.isEmpty()) "No images or videos available." else "Statuses found: ${items.size}"
             items.forEach(::showStatus)
         }
     }
@@ -299,9 +397,19 @@ class ExploreActivity : AppCompatActivity() {
     private fun showStatus(item: StatusFolder.Item) {
         button(item.name) {
             MaterialAlertDialogBuilder(this).setTitle(item.name)
-                .setItems(arrayOf("Save a copy", "Copy to vault")) { _, which ->
-                    if (which == 0) export(item.uri, item.name, item.mime)
-                    else VaultActivity.launch(this, listOf(item.uri))
+                .setItems(arrayOf(
+                    if (item.mime.startsWith("video/")) "Play video" else "Open in image viewer",
+                    "Save a copy", "Copy to vault"
+                )) { _, which ->
+                    when (which) {
+                        0 -> if (item.mime.startsWith("video/")) VideoPlaybackActivity.open(this, item.uri)
+                        else attempt {
+                            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(item.uri, item.mime)
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                        }
+                        1 -> export(item.uri, item.name, item.mime)
+                        else -> VaultActivity.launch(this, listOf(item.uri))
+                    }
                 }.show()
         }
     }
@@ -323,10 +431,11 @@ class ExploreActivity : AppCompatActivity() {
     private fun scanDuplicates(tree: Uri) {
         cleaner()
         val generation = scanGeneration
-        val status = paragraph("Scanning photos…")
-        runWork({ DuplicateScanner.scan(this, tree) }, onError = { status.text = "Could not scan this folder." }) { result ->
+        scanTree = tree
+        val status = liveStatus("Scanning photos…")
+        runWork({ DuplicateScanner.scan(this, tree) }, onError = { status.text = getString(R.string.scan_error) }) { result ->
             if (generation != scanGeneration) return@runWork
-            status.text = "${result.matches.size} duplicate copies found. ${result.skipped} photos skipped."
+            status.text = getString(R.string.scan_result, result.matches.size, result.skipped)
             if (result.matches.isEmpty()) return@runWork
             button("Review duplicate copies") {
                 val selected = BooleanArray(result.matches.size)
@@ -365,7 +474,11 @@ class ExploreActivity : AppCompatActivity() {
         paragraph("Battery: ${health.battery?.let { "$it%" } ?: "Unavailable"}")
         paragraph("Battery saver: ${if (health.powerSaver) "On" else "Off"}")
         paragraph("Available memory: ${Formatter.formatShortFileSize(this, health.available)} of ${Formatter.formatShortFileSize(this, health.total)}")
-        button("Battery saver settings") { attempt { startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) } }
+        if (Build.VERSION.SDK_INT >= 22) {
+            button("Battery saver settings") { attempt { startActivity(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)) } }
+        } else {
+            button("Android settings") { attempt { startActivity(Intent(Settings.ACTION_SETTINGS)) } }
+        }
     }
 
     private fun settings() {
@@ -376,23 +489,45 @@ class ExploreActivity : AppCompatActivity() {
             val modes = intArrayOf(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
                 AppCompatDelegate.MODE_NIGHT_NO, AppCompatDelegate.MODE_NIGHT_YES)
             MaterialAlertDialogBuilder(this).setTitle("Appearance")
-                .setSingleChoiceItems(arrayOf("System", "Light", "Dark"), modes.indexOf(delegate.localNightMode)) { dialog, i ->
+                .setSingleChoiceItems(arrayOf("System", "Light", "Dark"), modes.indexOf(AppCompatDelegate.getDefaultNightMode())) { dialog, i ->
                     prefs.edit().putInt("mode", modes[i]).apply()
                     dialog.dismiss()
-                    delegate.localNightMode = modes[i]
+                    AppCompatDelegate.setDefaultNightMode(modes[i])
                 }.setNegativeButton("Cancel", null).show()
         }
-        if (Build.VERSION.SDK_INT >= 33) button("Enable notifications") {
+        if (Build.VERSION.SDK_INT >= 33 && !NotificationManagerCompat.from(this).areNotificationsEnabled()) button("Enable notifications") {
             notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        button("Manage notifications") {
+            attempt {
+                val intent = if (Build.VERSION.SDK_INT >= 26) {
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                } else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                startActivity(intent)
+            }
         }
         paragraph("Downloads and bookmarks are stored on this device. Browser tabs use your chosen browser.")
     }
 
     private fun screen(title: String, isHome: Boolean = false) {
+        poll?.let { binding.root.removeCallbacks(it) }
+        poll = null
+        statusTree = null
+        statusFiles = emptyList()
+        scanTree = null
+        page = title
+        val editorWasFocused = editor?.hasFocus() == true
+        editor = null
+        this.title = title
+        ViewCompat.setAccessibilityPaneTitle(binding.content, title)
         scanGeneration++
         showQueue = false
         screenLink = null
         showingSharedMedia = false
+        if (editorWasFocused) {
+            androidx.core.view.WindowCompat.getInsetsController(window, binding.root)
+                .hide(WindowInsetsCompat.Type.ime())
+        }
         binding.content.removeAllViews()
         binding.root.scrollTo(0, 0)
         backCallback?.isEnabled = !isHome
@@ -413,33 +548,30 @@ class ExploreActivity : AppCompatActivity() {
         ViewCompat.setAccessibilityHeading(this, true)
     }
 
+    private fun liveStatus(value: String) = paragraph(value).apply {
+        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+    }
+
     private fun paragraph(value: String): TextView = TextView(this).apply {
         text = value
         textSize = 16f
-        setPadding(0, 10, 0, 12)
+        setPadding(0, dp(6), 0, dp(8))
         binding.content.addView(this)
     }
 
-    private fun field(hintText: String, uri: Boolean = false): EditText = EditText(this).apply {
-        hint = hintText
-        inputType = InputType.TYPE_CLASS_TEXT or if (uri) InputType.TYPE_TEXT_VARIATION_URI else 0
-        setSingleLine()
-        binding.content.addView(this, LinearLayout.LayoutParams(-1, -2))
-    }
+    private fun field(label: String, value: String = "", uri: Boolean = false, submit: (String) -> Unit) =
+        binding.content.entryField(label, value, uri, submit).also { editor = it }
 
     private fun button(label: String, action: () -> Unit) {
-        binding.content.addView(MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = label
-            isAllCaps = false
-            setOnClickListener { action() }
-        }, LinearLayout.LayoutParams(-1, -2))
+        binding.content.actionButton(label) { action() }
     }
 
     private fun <T> runWork(work: () -> T, onError: (() -> Unit)? = null, complete: (T) -> Unit) {
+        val generation = scanGeneration
         worker.execute {
             val result = runCatching(work)
             runOnUiThread {
-                if (!isDestroyed && !isFinishing) result.fold(complete) {
+                if (!isDestroyed && !isFinishing && generation == scanGeneration) result.fold(complete) {
                     if (onError != null) onError() else message("The operation could not be completed.")
                 }
             }

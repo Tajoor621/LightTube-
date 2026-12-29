@@ -3,4 +3,9 @@
     <string name="home_title">Media tools</string>
     <string name="home_description">Open a link, play a file or manage your media.</string>
     <string name="app_version">Version %1$s</string>
+    <string name="share_error">Could not read shared files.</string>
+    <string name="queue_error">Could not load downloads. Try refreshing.</string>
+    <string name="status_error">Access unavailable. Choose the folder or files again.</string>
+    <string name="scan_error">Could not scan this folder.</string>
+    <string name="scan_result">%1$d duplicate copies found. %2$d photos skipped.</string>
 </resources>

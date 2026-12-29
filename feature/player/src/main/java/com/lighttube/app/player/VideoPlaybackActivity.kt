@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import com.lighttube.app.ui.actionButton
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -28,12 +29,18 @@ import com.google.common.util.concurrent.ListenableFuture
 @OptIn(UnstableApi::class)
 class VideoPlaybackActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
+    private lateinit var retry: Button
     private lateinit var pip: Button
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private var pendingUri: Uri? = null
     private val listener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            pip.isEnabled = isPlaying
+        }
+
         override fun onPlayerError(error: PlaybackException) {
+            retry.visibility = android.view.View.VISIBLE
             Toast.makeText(this@VideoPlaybackActivity, "Could not play this media.", Toast.LENGTH_LONG).show()
         }
     }
@@ -43,14 +50,20 @@ class VideoPlaybackActivity : AppCompatActivity() {
         pendingUri = if (savedInstanceState == null) intent.data
             else savedInstanceState.getString("pendingMedia")?.let(Uri::parse)
         playerView = PlayerView(this).apply { setShowSubtitleButton(true) }
-        pip = Button(this).apply {
-            text = "Picture in picture"
-            isEnabled = canUsePip()
-            setOnClickListener { enterPip() }
-        }
+        title = "Media player"
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(pip)
+            pip = actionButton("Picture in picture") { enterPip() }
+            pip.isEnabled = false
+            if (!canUsePip()) pip.visibility = android.view.View.GONE
+            retry = actionButton("Retry playback") {
+                controller?.let { active ->
+                    it.visibility = android.view.View.GONE
+                    active.prepare()
+                    active.play()
+                }
+            }
+            retry.visibility = android.view.View.GONE
             addView(playerView, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
@@ -85,6 +98,8 @@ class VideoPlaybackActivity : AppCompatActivity() {
             if (active != null) {
                 controller = active
                 active.addListener(listener)
+                retry.visibility = if (active.playerError == null) android.view.View.GONE else android.view.View.VISIBLE
+                pip.isEnabled = active.isPlaying
                 playerView.player = active
                 openPendingMedia(active)
             } else Toast.makeText(this, "Could not start the player.", Toast.LENGTH_LONG).show()
@@ -94,6 +109,7 @@ class VideoPlaybackActivity : AppCompatActivity() {
     private fun openPendingMedia(active: MediaController) {
         val uri = pendingUri ?: return
         pendingUri = null
+        retry.visibility = android.view.View.GONE
         val item = MediaItem.Builder()
             .setUri(uri)
             .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
@@ -108,14 +124,17 @@ class VideoPlaybackActivity : AppCompatActivity() {
 
     private fun enterPip() {
         if (Build.VERSION.SDK_INT >= 26 && canUsePip() && controller?.isPlaying == true) {
-            enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+            val entered = runCatching {
+                enterPictureInPictureMode(PictureInPictureParams.Builder().build())
+            }.getOrDefault(false)
+            if (!entered) Toast.makeText(this, "Picture in picture is unavailable.", Toast.LENGTH_LONG).show()
         }
     }
 
-    override fun onPictureInPictureModeChanged(active: Boolean, config: Configuration) {
-        super.onPictureInPictureModeChanged(active, config)
-        pip.visibility = if (active) android.view.View.GONE else android.view.View.VISIBLE
-        playerView.useController = !active
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        pip.visibility = if (isInPictureInPictureMode || !canUsePip()) android.view.View.GONE else android.view.View.VISIBLE
+        playerView.useController = !isInPictureInPictureMode
     }
 
     override fun onStop() {

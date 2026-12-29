@@ -7,6 +7,8 @@ import android.provider.MediaStore
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
+import android.view.inputmethod.EditorInfo
 import android.widget.TextView
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -28,6 +30,49 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CompatibilityTest {
+    @Test
+    fun labeledLinkFieldKeepsDraftAndSupportsKeyboardSubmission() {
+        ActivityScenario.launch(ExploreActivity::class.java).use { scenario ->
+            val address = "https://example.com/test.mp4"
+            scenario.onActivity { activity ->
+                val views = descendants(activity.findViewById(android.R.id.content))
+                val field = views.filterIsInstance<EditText>().single()
+                assertTrue(views.filterIsInstance<TextView>().any {
+                    it.labelFor == field.id && it.text == "Paste an HTTPS link"
+                })
+                field.setText("http://example.com")
+                field.onEditorAction(EditorInfo.IME_ACTION_GO)
+                assertTrue(!field.error.isNullOrEmpty())
+                field.setText(address)
+            }
+            scenario.recreate()
+            scenario.onActivity { activity ->
+                val field = descendants(activity.findViewById(android.R.id.content)).filterIsInstance<EditText>().single()
+                assertEquals(address, field.text.toString())
+                field.onEditorAction(EditorInfo.IME_ACTION_GO)
+                assertEquals("Open link", activity.title.toString())
+            }
+        }
+    }
+
+    @Test
+    fun utilityScreensSurviveRecreationAndReturnHome() {
+        ActivityScenario.launch(ExploreActivity::class.java).use { scenario ->
+            for (label in listOf("Settings", "Bookmarks", "Photo cleaner", "WhatsApp statuses", "Battery and memory")) {
+                scenario.onActivity { activity ->
+                    descendants(activity.findViewById(android.R.id.content))
+                        .filterIsInstance<Button>().first { it.text == label }.performClick()
+                }
+                scenario.recreate()
+                scenario.onActivity { activity ->
+                    assertEquals(label, activity.title.toString())
+                    activity.onBackPressedDispatcher.onBackPressed()
+                    assertEquals(activity.getString(R.string.home_title), activity.title.toString())
+                }
+            }
+        }
+    }
+
     @Test
     fun launcherAndDownloadSearchSurviveRecreation() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
