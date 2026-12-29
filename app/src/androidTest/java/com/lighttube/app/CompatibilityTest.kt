@@ -31,6 +31,35 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class CompatibilityTest {
     @Test
+    fun playlistSurvivesRecreationAndRejectsDuplicates() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val playlist = com.lighttube.app.player.Playlist(context)
+        val previous = playlist.tracks()
+        try {
+            playlist.save(emptyList())
+            val intent = Intent(context, ExploreActivity::class.java)
+                .setData(android.net.Uri.parse("https://example.org/sample.mp3"))
+            ActivityScenario.launch<ExploreActivity>(intent).use { scenario ->
+                scenario.onActivity { activity ->
+                    descendants(activity.findViewById(android.R.id.content))
+                        .filterIsInstance<Button>().first { it.text == "Add to playlist" }.performClick()
+                }
+                scenario.recreate()
+                scenario.onActivity { activity ->
+                    assertEquals("Playlist", activity.title.toString())
+                    val track = playlist.tracks().single()
+                    assertEquals("sample.mp3", track.title)
+                    assertTrue(!playlist.add(track))
+                    assertTrue(descendants(activity.findViewById(android.R.id.content))
+                        .filterIsInstance<Button>().any { it.text == "Play all" })
+                }
+            }
+        } finally {
+            playlist.save(previous)
+        }
+    }
+
+    @Test
     fun labeledLinkFieldKeepsDraftAndSupportsKeyboardSubmission() {
         ActivityScenario.launch(ExploreActivity::class.java).use { scenario ->
             val address = "https://example.com/test.mp4"

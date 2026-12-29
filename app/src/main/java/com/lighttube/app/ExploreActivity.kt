@@ -32,6 +32,7 @@ import com.lighttube.app.databinding.ActivityExploreBinding
 import com.lighttube.app.databinding.ViewLighttubeBrandBinding
 import com.lighttube.app.download.DownloadQueue
 import com.lighttube.app.network.MediaLinks
+import com.lighttube.app.player.Playlist
 import com.lighttube.app.player.VideoPlaybackActivity
 import com.lighttube.app.vault.VaultActivity
 import com.lighttube.app.web.WebTabs
@@ -40,6 +41,7 @@ import java.util.concurrent.Executors
 
 class ExploreActivity : AppCompatActivity() {
     private lateinit var binding: ActivityExploreBinding
+    private val playlist by lazy { Playlist(this) }
     private val downloads by lazy { DownloadQueue(this) }
     private val tabs by lazy { WebTabs(this) }
     private val worker = Executors.newSingleThreadExecutor()
@@ -112,6 +114,7 @@ class ExploreActivity : AppCompatActivity() {
                 savedInstanceState.getString("screenLink")?.let(MediaLinks::https)?.let(::showLink) ?: home()
             savedInstanceState.getBoolean("sharedMediaVisible") -> { home(); handleIncoming(intent) }
             else -> when (savedInstanceState.getString("page")) {
+                "Playlist" -> showPlaylist()
                 "Settings" -> settings()
                 "Bookmarks" -> bookmarks()
                 "Battery and memory" -> deviceHealth()
@@ -191,6 +194,7 @@ class ExploreActivity : AppCompatActivity() {
             parseInput(value?.toString().orEmpty())
         }
         heading("Your media")
+        button("Playlist") { showPlaylist() }
         button("Downloads") { queue("") }
         button("Play a local file") { attempt { filePicker.launch(arrayOf("audio/*", "video/*")) } }
         button("Private vault") { VaultActivity.launch(this, emptyList()) }
@@ -217,6 +221,9 @@ class ExploreActivity : AppCompatActivity() {
         val mime = MediaLinks.mime(uri)
         if (mime != null) {
             button("Stream in LightTube") { VideoPlaybackActivity.open(this, uri) }
+            button("Add to playlist") {
+                addTrack(Playlist.Track(uri, uri.lastPathSegment ?: uri.host.orEmpty()))
+            }
             if (MediaLinks.isFile(uri)) {
                 binding.content.actionButton("Download original file") { download ->
                     download.isEnabled = false
@@ -229,6 +236,42 @@ class ExploreActivity : AppCompatActivity() {
         } else paragraph("This link opens as a web page. To download, use a direct media file URL.")
         button("Open in browser tab") { attempt { tabs.open(uri) } }
         button("Save bookmark") { tabs.save(uri); message("Bookmark saved.") }
+    }
+
+    private fun addTrack(track: Playlist.Track) {
+        if (playlist.add(track)) showPlaylist() else message("Already in playlist.")
+    }
+
+    private fun showPlaylist() {
+        screen("Playlist")
+        val tracks = playlist.tracks()
+        if (tracks.isEmpty()) {
+            paragraph("Open a media link or select a finished download and choose Add to playlist.")
+            button("Downloads") { queue("") }
+            return
+        }
+        paragraph("Playback continues in the background. Edits apply the next time you start the playlist.")
+        button("Play all") { VideoPlaybackActivity.playPlaylist(this, 0) }
+        button("Now playing") { startActivity(Intent(this, VideoPlaybackActivity::class.java)) }
+        tracks.forEachIndexed { index, track ->
+            val source = if (track.downloadId >= 0) "Downloaded" else "Online"
+            button("${index + 1}. ${track.title} · $source") {
+                val actions = mutableListOf<Pair<String, () -> Unit>>()
+                fun edit(destination: Int?) {
+                    val changed = tracks.toMutableList()
+                    changed.removeAt(index)
+                    if (destination != null) changed.add(destination, track)
+                    playlist.save(changed)
+                    showPlaylist()
+                }
+                actions += "Play from here" to { VideoPlaybackActivity.playPlaylist(this, index) }
+                if (index > 0) actions += "Move up" to { edit(index - 1) }
+                if (index < tracks.lastIndex) actions += "Move down" to { edit(index + 1) }
+                actions += "Remove from playlist" to { edit(null) }
+                MaterialAlertDialogBuilder(this).setTitle(track.title)
+                    .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }.show()
+            }
+        }
     }
 
     private fun queue(filter: String) {
@@ -310,6 +353,11 @@ class ExploreActivity : AppCompatActivity() {
                 val uri = downloads.open(item.id)
                 if (uri == null) message("The downloaded file is unavailable.") else VideoPlaybackActivity.open(this, uri)
             }
+            actions += "Add to playlist" to {
+                val uri = downloads.open(item.id)
+                if (uri == null) message("The downloaded file is unavailable.")
+                else addTrack(Playlist.Track(uri, item.title, item.id))
+            }
             actions += "Save a copy" to {
                 val uri = downloads.open(item.id)
                 if (uri == null) message("The downloaded file is unavailable.")
@@ -330,6 +378,7 @@ class ExploreActivity : AppCompatActivity() {
                 .setNegativeButton("Keep", null)
                 .setPositiveButton("Remove") { _, _ ->
                     runWork({ downloads.remove(item.id) }) { removed ->
+                        playlist.save(playlist.tracks().filterNot { it.downloadId == item.id })
                         if (!removed) message("The download was already removed.")
                         queue(queueFilter)
                     }

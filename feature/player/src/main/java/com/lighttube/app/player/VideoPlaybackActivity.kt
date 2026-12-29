@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -33,6 +34,7 @@ class VideoPlaybackActivity : AppCompatActivity() {
     private lateinit var pip: Button
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
+    private var playlistIndex = -1
     private var pendingUri: Uri? = null
     private val listener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -47,6 +49,7 @@ class VideoPlaybackActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        playlistIndex = savedInstanceState?.getInt("playlistIndex", -1) ?: intent.getIntExtra("playlistIndex", -1)
         pendingUri = if (savedInstanceState == null) intent.data
             else savedInstanceState.getString("pendingMedia")?.let(Uri::parse)
         playerView = PlayerView(this).apply { setShowSubtitleButton(true) }
@@ -77,12 +80,14 @@ class VideoPlaybackActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putInt("playlistIndex", playlistIndex)
         outState.putString("pendingMedia", pendingUri?.toString())
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        playlistIndex = intent.getIntExtra("playlistIndex", -1)
         pendingUri = intent.data
         controller?.let(::openPendingMedia)
     }
@@ -101,12 +106,31 @@ class VideoPlaybackActivity : AppCompatActivity() {
                 retry.visibility = if (active.playerError == null) android.view.View.GONE else android.view.View.VISIBLE
                 pip.isEnabled = active.isPlaying
                 playerView.player = active
-                openPendingMedia(active)
+                if (playlistIndex < 0 && pendingUri == null && active.mediaItemCount == 0) {
+                    Toast.makeText(this, "Start playback from the playlist.", Toast.LENGTH_SHORT).show()
+                    finish()
+                } else openPendingMedia(active)
             } else Toast.makeText(this, "Could not start the player.", Toast.LENGTH_LONG).show()
         }, androidx.core.content.ContextCompat.getMainExecutor(this))
     }
 
     private fun openPendingMedia(active: MediaController) {
+        if (playlistIndex >= 0) {
+            val start = playlistIndex
+            playlistIndex = -1
+            val items = Playlist(this).tracks().map { track ->
+                MediaItem.Builder().setUri(track.uri).setMediaId(track.uri.toString())
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(track.title).build())
+                    .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(track.uri).build())
+                    .build()
+            }
+            if (start !in items.indices) return
+            retry.visibility = android.view.View.GONE
+            active.setMediaItems(items, start, 0L)
+            active.prepare()
+            active.play()
+            return
+        }
         val uri = pendingUri ?: return
         pendingUri = null
         retry.visibility = android.view.View.GONE
@@ -147,6 +171,10 @@ class VideoPlaybackActivity : AppCompatActivity() {
     }
 
     companion object {
+        fun playPlaylist(context: Context, index: Int) {
+            context.startActivity(Intent(context, VideoPlaybackActivity::class.java).putExtra("playlistIndex", index))
+        }
+
         fun open(context: Context, uri: Uri) {
             val intent = Intent(context, VideoPlaybackActivity::class.java).setData(uri)
             if (uri.scheme == "content") intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

@@ -1,4 +1,4 @@
-# Features and acceptance status
+# Android features and acceptance status
 
 “Implemented in source” describes code present in this repository. See the GitHub Actions run for build and emulator results.
 
@@ -6,7 +6,7 @@
 |---|---|---|
 | Explore and share | Link entry, explicit clipboard read, Android share target for text, image, video and single audio files | Trending feeds, categories and discovery recommendations |
 | Download | Direct HTTPS media URL with a supported filename extension; original file, Android DownloadManager and completion notifications | Provider-specific format extraction, in-page scanning, audio transcoding, subtitles, adaptive stream downloads and storage selection before download |
-| Playback | Local documents, progressive HTTPS and explicit HLS/DASH manifest links, Media3 session, standard speed and track controls, PiP on supported Android 8+ devices | Separate floating window service, custom gestures, account login, embedded web player and media browse service |
+| Playback | Local documents, progressive HTTPS and explicit HLS/DASH manifest links, Media3 background session, ordered playlist of remote links and downloads, standard speed and track controls, PiP on supported Android 8+ devices | Separate floating window service, custom gestures, account login, embedded web player and media browse service |
 | Task manager | Automatic foreground progress updates for active downloads, name search, play, export, retry failed transfers, cancel and remove | Manual pause/resume, multi-select, dedicated toolbar, storage switcher and mount scanning |
 | Vault | Android 6+, device credential gate, encrypted photo/video copies, name search, preview and deletion. Imports are limited to 32 MB per file | Vault-specific PIN or biometric prompt, export, moves, drag/drop, and bulk management |
 | Cleaner | User-selected folder, exact duplicate photo matching and confirmed deletion. The scan checks up to 400 photos, each at most 50 MB | APK, empty folder and cache scans, plus similar-photo detection |

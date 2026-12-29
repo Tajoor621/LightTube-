@@ -2,7 +2,7 @@
 
 <img src="docs/assets/lighttube-logo.png" alt="LightTube play and download logo" width="96" height="96">
 
-LightTube is an original Android media utility written in Kotlin with Android Views and Material 3. This source package implements a subset of the master specification. See [feature status](docs/FEATURES.md) for the remaining acceptance criteria.
+LightTube includes an Android media utility in Kotlin and an [iOS media player and downloader](ios/README.md) in SwiftUI. This source package implements a subset of the master specification. See [feature status](docs/FEATURES.md) for the remaining acceptance criteria.
 
 | Setting | Value |
 |---|---|
@@ -14,11 +14,17 @@ LightTube is an original Android media utility written in Kotlin with Android Vi
 
 ## Brand assets
 
-The LightTube mark combines playback and download in a single mint silhouette on deep teal. The shared path and palette are defined in [lighttube_brand.xml](core/ui/src/main/res/values/lighttube_brand.xml). The Android resources use the mark for the launcher, system splash on Android 12+, Home and Settings, and the playback notification icon. The launcher includes adaptive, legacy and Android 13+ themed variants. Android DownloadManager supplies its own transfer notification icon.
+The full-color ribbon icon is used for the Android launcher, Home, Settings and iOS app icon. Android retains a simplified vector for themed icons, system splash and playback notifications.
 
-[512 × 512 logo PNG](docs/assets/lighttube-logo.png)
+[1024 × 1024 icon PNG](ios/Assets.xcassets/AppIcon.appiconset/Icon.png) · [512 × 512 logo PNG](docs/assets/lighttube-logo.png)
 
-## Build
+## Download and play
+
+On Android, open a direct HTTPS media link and choose Download original file or Add to playlist. For offline playback, select each completed item in Downloads and choose Add to playlist. Open Playlist and choose Play all or select an entry to play from there, move it or remove it. The Media3 service handles playback while the screen is locked. Restart the playlist to apply edits. Removing a download also removes its saved offline playlist entry.
+
+The [iOS instructions](ios/README.md) cover the corresponding controls and device test checklist. Each platform keeps one playlist on the device. Stream links can expire. Only download files you have permission to save.
+
+## Android build
 
 Install Android SDK Platform 35 and Build Tools 35.0.0, then run from the project root.
 
